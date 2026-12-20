@@ -1,0 +1,14 @@
+<Router AppAssembly="typeof(Program).Assembly">
+    <Found Context="routeData">
+        <RouteView RouteData="routeData" />
+    </Found>
+    <NotFound>
+        <PageTitle>Not found</PageTitle>
+        <main class="min-h-screen bg-background px-4 py-12 text-foreground">
+            <div class="mx-auto max-w-4xl space-y-4">
+                <h1 class="text-3xl font-semibold">Page not found</h1>
+                <a class="underline underline-offset-4" href="/">Return to Torfa</a>
+            </div>
+        </main>
+    </NotFound>
+</Router>

@@ -1,0 +1,595 @@
+@page "/"
+@implements IAsyncDisposable
+@using MonoTorrent
+@inject TorrentSession Session
+@inject IJSRuntime JS
+
+<PageTitle>Torfa · Torrent streamer</PageTitle>
+
+<main class="min-h-screen bg-background text-foreground">
+    <div class="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-8">
+        <header class="flex flex-wrap items-center gap-4">
+            <div class="min-w-0 flex-1">
+                <h1 class="text-3xl font-semibold tracking-tight">Torfa</h1>
+            </div>
+            @if (!status.Active)
+            {
+                <BbBadge Variant="BadgeVariant.Outline">Stopped</BbBadge>
+            }
+        </header>
+
+        <BbCard Class="space-y-6 p-6" aria-labelledby="source-heading">
+            @if (status.Active && !sourceExpanded)
+            {
+                <div class="flex flex-wrap items-center justify-between gap-4">
+                    <div class="min-w-0">
+                        <p class="text-sm text-muted-foreground">Current source</p>
+                        <h2 id="source-heading" class="truncate text-xl font-semibold" title="@status.Name">@(string.IsNullOrWhiteSpace(status.Name) ? "Torrent active" : status.Name)</h2>
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                        <BbButton Variant="ButtonVariant.Outline" OnClick="ExpandSource" Disabled="@busy">Change source</BbButton>
+                        <BbButton Variant="ButtonVariant.Outline" OnClick="StopAsync" Disabled="@busy">Stop</BbButton>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <div class="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                        <p class="text-sm text-muted-foreground">@(status.Active ? "Replace the current source" : "Add a source")</p>
+                        <h2 id="source-heading" class="text-2xl font-semibold tracking-tight">@(status.Active ? "Start another stream" : "Start streaming")</h2>
+                        @if (status.Active)
+                        {
+                            <p class="mt-1 max-w-xl truncate text-sm text-muted-foreground" title="@status.Name">Current source: @(string.IsNullOrWhiteSpace(status.Name) ? "Torrent active" : status.Name)</p>
+                        }
+                    </div>
+                    @if (status.Active)
+                    {
+                        <div class="flex gap-2">
+                            <BbButton Variant="ButtonVariant.Outline" OnClick="CollapseSource" Disabled="@busy">Hide</BbButton>
+                            <BbButton Variant="ButtonVariant.Outline" OnClick="StopAsync" Disabled="@busy">Stop torrent</BbButton>
+                        </div>
+                    }
+                </div>
+
+                <div class="space-y-2">
+                    <label class="text-sm font-medium" for="magnet-input">Magnet link</label>
+                    <BbInput Id="magnet-input" Class="w-full" Placeholder="Paste a magnet link or type one and press Enter" @bind-Value="magnet" UpdateTiming="UpdateTiming.Immediate" @onkeydown="HandleMagnetKeyDownAsync" />
+                </div>
+
+                <div class="flex items-center gap-4 text-sm text-muted-foreground"><span class="h-px flex-1 bg-border"></span><span>or upload a torrent file</span><span class="h-px flex-1 bg-border"></span></div>
+                <BbFileUpload @key="torrentInputKey" @ref="torrentUpload" Id="torrent-file" FilesChanged="UploadTorrentAsync" Accept=".torrent,application/x-bittorrent" MaxFileCount="1" Disabled="@busy" ShowPreview="false" Class="w-full">
+                    <DropzoneContent>
+                        <div class="flex flex-col items-center gap-2 py-3 text-center">
+                            <span class="text-2xl" aria-hidden="true">↑</span>
+                            <span class="font-medium">Choose or drop a .torrent file</span>
+                            <span class="text-sm text-muted-foreground">Up to 16 MB</span>
+                        </div>
+                    </DropzoneContent>
+                </BbFileUpload>
+            }
+        </BbCard>
+
+        @if (!string.IsNullOrWhiteSpace(errorMessage))
+        {
+            <BbAlert Variant="AlertVariant.Danger">@errorMessage</BbAlert>
+        }
+        @if (!string.IsNullOrWhiteSpace(status.Error))
+        {
+            <BbAlert Variant="AlertVariant.Danger">@status.Error</BbAlert>
+        }
+
+        @if (status.Active)
+        {
+            <BbCard Class="space-y-6 p-6" aria-labelledby="status-heading">
+                <div class="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                        <h2 id="status-heading" class="text-xl font-semibold">Torrent status</h2>
+                        <p class="text-sm text-muted-foreground">Download progress and peer activity</p>
+                    </div>
+                    <BbBadge Variant="BadgeVariant.Secondary">@(videoIsPlaying ? "Streaming" : status.State)</BbBadge>
+                </div>
+                <div class="flex items-center justify-between gap-4 text-sm">
+                    <span class="font-medium">Progress</span>
+                    <span class="tabular-nums">@status.Progress.ToString("0.0")%</span>
+                </div>
+                <BbProgress Value="@Math.Clamp(status.Progress, 0, 100)" Max="100" Class="w-full" aria-label="Torrent progress" />
+                <BbItemGroup Class="grid gap-3 sm:grid-cols-3">
+                    <BbItem Class="rounded-lg border">
+                        <BbItemContent>
+                            <BbItemTitle>@FormatBytes(status.DownloadSpeedBytesPerSecond)/s</BbItemTitle>
+                            <BbItemDescription>Download speed</BbItemDescription>
+                        </BbItemContent>
+                    </BbItem>
+                    <BbItem Class="rounded-lg border">
+                        <BbItemContent>
+                            <BbItemTitle>@status.ConnectedPeers</BbItemTitle>
+                            <BbItemDescription>Connected peers</BbItemDescription>
+                        </BbItemContent>
+                    </BbItem>
+                    <BbItem Class="rounded-lg border">
+                        <BbItemContent>
+                            <BbItemTitle>@(playingFileIndex is int index ? status.Files.FirstOrDefault(file => file.Index == index)?.Path ?? "Selected video" : "No video selected")</BbItemTitle>
+                            <BbItemDescription>Playback selection</BbItemDescription>
+                        </BbItemContent>
+                    </BbItem>
+                </BbItemGroup>
+            </BbCard>
+
+            <BbCard Class="space-y-6 p-6" aria-labelledby="playback-heading">
+                <div class="flex flex-wrap items-start justify-between gap-4">
+                    <h2 id="playback-heading" class="text-xl font-semibold">Playback</h2>
+                </div>
+
+                @if (!status.MetadataReady)
+                {
+                    <div class="flex items-center gap-3 text-sm text-muted-foreground" role="status"><BbSpinner Size="SpinnerSize.Small" /> Retrieving torrent metadata…</div>
+                }
+                else if (playingFileIndex is not null)
+                {
+                    <div class="w-full overflow-hidden rounded-lg bg-black" @key="playbackElementKey">
+                        <video @ref="videoElement" class="block h-auto w-full" controls autoplay preload="metadata" src="/stream" aria-label="Torrent stream" @onplay="PlaybackStarted" @onpause="PlaybackPaused" @onended="PlaybackEndedAsync" @onerror="PlaybackErrorAsync">
+                            Your browser does not support HTML video.
+                        </video>
+                    </div>
+                }
+
+            </BbCard>
+
+            @if (status.MetadataReady)
+            {
+                <BbCard Class="space-y-6 p-6" aria-labelledby="queue-heading">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h2 id="queue-heading" class="text-xl font-semibold">Video queue</h2>
+                        <BbBadge Variant="BadgeVariant.Outline">@queue.Count item@(queue.Count == 1 ? "" : "s")</BbBadge>
+                    </div>
+                    @if (videoFiles.Count == 0)
+                    {
+                        <p class="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground" role="status">No recognized video files were found in this torrent.</p>
+                    }
+                    else
+                    {
+                        @if (queue.Count > 1 && playingFileIndex is null)
+                        {
+                            <p class="text-sm text-muted-foreground">Choose a video to start playback. The queue will continue from there.</p>
+                        }
+                        <BbSortable TItem="int" Items="@queue" OnUpdate="HandleQueueUpdate" Handle=".queue-drag-handle" Class="space-y-3" AriaLabel="Video queue">
+                            <ItemTemplate Context="fileIndex">
+                                @{
+                                    int queuePosition = queue.IndexOf(fileIndex);
+                                    TorrentFileInfo file = status.Files.First(item => item.Index == fileIndex);
+                                }
+                                <BbItem Class="@($"rounded-lg border p-2 {(playingFileIndex == fileIndex ? "border-primary bg-accent" : "bg-background")}")">
+                                    <BbItemMedia>
+                                        <BbButton Class="queue-drag-handle cursor-grab" Variant="ButtonVariant.Ghost" Size="ButtonSize.Icon" Disabled="@busy" aria-label="@($"Reorder {file.Path}")">⠿</BbButton>
+                                    </BbItemMedia>
+                                    <BbItemContent Class="min-w-0">
+                                        <BbButton Class="min-w-0 justify-start gap-3 px-2 text-left" Variant="ButtonVariant.Ghost" OnClick="() => PlayFileAsync(file.Index)" Disabled="@busy" aria-label="@($"Play {file.Path}")">
+                                            <span class="shrink-0" aria-hidden="true">@(playingFileIndex == file.Index ? "♫" : "▶")</span>
+                                            <span class="min-w-0 overflow-hidden">
+                                                <span class="block truncate font-medium" title="@file.Path">@file.Path</span>
+                                                <span class="block text-xs text-muted-foreground">@FormatBytes(file.Length)@(playingFileIndex == file.Index ? " · Playing" : "")</span>
+                                            </span>
+                                        </BbButton>
+                                    </BbItemContent>
+                                    <BbItemActions Class="shrink-0 gap-1">
+                                        <BbButton Class="h-8 w-8" Variant="ButtonVariant.Outline" Size="ButtonSize.IconSmall" OnClick="() => MoveQueueItem(queuePosition, queuePosition - 1)" Disabled="@(busy || queuePosition == 0)" aria-label="@($"Move {file.Path} up")">↑</BbButton>
+                                        <BbButton Class="h-8 w-8" Variant="ButtonVariant.Outline" Size="ButtonSize.IconSmall" OnClick="() => MoveQueueItem(queuePosition, queuePosition + 1)" Disabled="@(busy || queuePosition == queue.Count - 1)" aria-label="@($"Move {file.Path} down")">↓</BbButton>
+                                        <BbButton Class="h-8 px-2" Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="() => RemoveQueueItemAsync(file.Index)" Disabled="@busy" aria-label="@($"Remove {file.Path} from queue")">Remove</BbButton>
+                                    </BbItemActions>
+                                </BbItem>
+                            </ItemTemplate>
+                        </BbSortable>
+                    }
+                </BbCard>
+            }
+        }
+    </div>
+</main>
+
+@code {
+    private TorrentSessionStatus status = TorrentSessionStatus.Stopped;
+    private string magnet = string.Empty;
+    private string? errorMessage;
+    private bool busy;
+    private bool sourceExpanded;
+    private int torrentInputKey;
+    private int playbackElementKey;
+    private readonly List<int> queue = new();
+    private int? playingFileIndex;
+    private bool videoIsPlaying;
+    private bool fallbackPlaybackActive;
+    private BbFileUpload? torrentUpload;
+    private ElementReference videoElement;
+    private string? torrentIdentity;
+    private bool autoStartSinglePending;
+    private CancellationTokenSource? pollCancellation;
+    private Task? pollTask;
+    private IJSObjectReference? magnetPasteModule;
+    private IJSObjectReference? playbackModule;
+    private DotNetObjectReference<Home>? dotNetReference;
+
+    private IReadOnlyList<TorrentFileInfo> videoFiles => status.Files
+        .Where(file => TorrentSession.IsRecognizedVideo(file.Path))
+        .ToArray();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshStatusAsync(CancellationToken.None);
+        pollCancellation = new CancellationTokenSource();
+        pollTask = PollStatusAsync(pollCancellation.Token);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+
+        magnetPasteModule = await JS.InvokeAsync<IJSObjectReference>("import", "./magnetPaste.js");
+        playbackModule = await JS.InvokeAsync<IJSObjectReference>("import", "./playback.js");
+        dotNetReference = DotNetObjectReference.Create(this);
+        await magnetPasteModule.InvokeVoidAsync("watchMagnetInput", dotNetReference);
+    }
+
+    private async Task PollStatusAsync(CancellationToken ct)
+    {
+        using PeriodicTimer timer = new(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                TorrentSessionStatus nextStatus = await Session.GetStatusAsync(ct);
+                await InvokeAsync(async () =>
+                {
+                    bool sourceChanged = status.Active && nextStatus.Active && nextStatus.MetadataReady
+                        && torrentIdentity is not null
+                        && !string.Equals(torrentIdentity, BuildTorrentIdentity(nextStatus), StringComparison.Ordinal);
+                    if ((status.Active && !nextStatus.Active) || sourceChanged)
+                        await StopFallbackAsync();
+                    status = nextStatus;
+                    SyncQueueWithStatus();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task StartMagnetAsync()
+    {
+        if (busy)
+            return;
+
+        await RunBusyAsync(async () =>
+        {
+            await StopFallbackAsync();
+            await Session.StartMagnetAsync(magnet.Trim());
+            ResetQueue();
+            magnet = string.Empty;
+        });
+
+        if (status.Active && errorMessage is null)
+            sourceExpanded = false;
+    }
+
+    private async Task HandleMagnetKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (args.Key == "Enter")
+            await StartMagnetAsync();
+    }
+
+    [JSInvokable]
+    public async Task HandleMagnetPasteAsync(string pastedText)
+    {
+        if (busy)
+            return;
+
+        string candidate = pastedText.Trim();
+        if (!MagnetLink.TryParse(candidate, out _))
+        {
+            magnet = pastedText;
+            errorMessage = "The magnet link is invalid.";
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        magnet = candidate;
+        await StartMagnetAsync();
+    }
+
+    private async Task UploadTorrentAsync()
+    {
+        try
+        {
+            IBrowserFile? file = torrentUpload?.Files?.FirstOrDefault()?.File;
+            if (file is null)
+                return;
+            if (file.Size == 0 || file.Size > TorrentSession.MaximumTorrentFileBytes)
+            {
+                errorMessage = "The .torrent file must be between 1 byte and 16 MB.";
+                return;
+            }
+
+            await RunBusyAsync(async () =>
+            {
+                await StopFallbackAsync();
+                await using Stream stream = file.OpenReadStream(TorrentSession.MaximumTorrentFileBytes);
+                await Session.StartTorrentAsync(stream);
+                ResetQueue();
+            });
+
+            if (status.Active && errorMessage is null)
+                sourceExpanded = false;
+        }
+        finally
+        {
+            torrentInputKey++;
+            torrentUpload = null;
+        }
+    }
+
+    private async Task PlayFileAsync(int index)
+    {
+        await RunBusyAsync(async () =>
+        {
+            await StopFallbackAsync();
+            if (!await Session.SelectFileAsync(index))
+                throw new InvalidOperationException("That video could not be selected.");
+
+            playbackElementKey++;
+            videoIsPlaying = false;
+            playingFileIndex = index;
+        });
+    }
+
+    private void PlaybackStarted(EventArgs _) => videoIsPlaying = true;
+
+    private void PlaybackPaused(EventArgs _) => videoIsPlaying = false;
+
+    private async Task PlaybackEndedAsync(EventArgs _)
+    {
+        videoIsPlaying = false;
+        if (playingFileIndex is not int currentFileIndex)
+            return;
+
+        int position = queue.IndexOf(currentFileIndex);
+        if (position >= 0 && position + 1 < queue.Count)
+            await PlayFileAsync(queue[position + 1]);
+        else
+        {
+            await StopFallbackAsync();
+            playingFileIndex = null;
+        }
+    }
+
+    private async Task PlaybackErrorAsync(EventArgs _)
+    {
+        if (fallbackPlaybackActive || playbackModule is null || dotNetReference is null || playingFileIndex is not int fileIndex)
+            return;
+
+        TorrentFileInfo? file = status.Files.FirstOrDefault(item => item.Index == fileIndex);
+        if (file is null)
+            return;
+
+        fallbackPlaybackActive = true;
+        videoIsPlaying = false;
+        try
+        {
+            await playbackModule.InvokeVoidAsync("startFallback", videoElement, file.Length, Path.GetExtension(file.Path).ToLowerInvariant(), dotNetReference);
+        }
+        catch (Exception exception)
+        {
+            fallbackPlaybackActive = false;
+            errorMessage = $"Playback failed: {exception.Message}";
+        }
+    }
+
+    [JSInvokable]
+    public Task ReportPlaybackFallbackErrorAsync(string message) => InvokeAsync(() =>
+    {
+        fallbackPlaybackActive = false;
+        videoIsPlaying = false;
+        errorMessage = $"Playback failed: {message}";
+        StateHasChanged();
+    });
+
+    private async Task StopFallbackAsync()
+    {
+        fallbackPlaybackActive = false;
+        if (playbackModule is null)
+            return;
+
+        try
+        {
+            await playbackModule.InvokeVoidAsync("stopFallback");
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+
+    private async Task RemoveQueueItemAsync(int index)
+    {
+        int position = queue.IndexOf(index);
+        if (position < 0)
+            return;
+
+        bool wasPlaying = playingFileIndex == index;
+        queue.RemoveAt(position);
+
+        if (wasPlaying)
+        {
+            await StopFallbackAsync();
+            videoIsPlaying = false;
+            playingFileIndex = null;
+            if (queue.Count > 0 && position < queue.Count)
+                await PlayFileAsync(queue[position]);
+        }
+
+        if (queue.Count == 0)
+        {
+            queue.AddRange(videoFiles.Select(file => file.Index));
+            playingFileIndex = null;
+        }
+    }
+
+    private void MoveQueueItem(int fromPosition, int toPosition)
+    {
+        if (fromPosition < 0 || fromPosition >= queue.Count || toPosition < 0 || toPosition >= queue.Count)
+            return;
+
+        int item = queue[fromPosition];
+        queue.RemoveAt(fromPosition);
+        queue.Insert(toPosition, item);
+    }
+
+    private void HandleQueueUpdate((int OldIndex, int NewIndex) positions) =>
+        MoveQueueItem(positions.OldIndex, positions.NewIndex);
+
+    private async Task StopAsync()
+    {
+        await StopFallbackAsync();
+        await RunBusyAsync(() => Session.StopAsync());
+        ResetQueue();
+    }
+
+    private void ExpandSource() => sourceExpanded = true;
+
+    private void CollapseSource() => sourceExpanded = false;
+
+    private async Task RunBusyAsync(Func<Task> action)
+    {
+        busy = true;
+        errorMessage = null;
+        try
+        {
+            await action();
+            await RefreshStatusAsync(CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            errorMessage = exception is TorrentException
+                ? TorrentSession.FriendlyStartError
+                : exception.Message;
+            await RefreshStatusAsync(CancellationToken.None);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RefreshStatusAsync(CancellationToken ct)
+    {
+        status = await Session.GetStatusAsync(ct);
+        SyncQueueWithStatus();
+    }
+
+    private void SyncQueueWithStatus()
+    {
+        if (!status.Active)
+        {
+            ResetQueue();
+            return;
+        }
+
+        if (!status.MetadataReady)
+        {
+            if (torrentIdentity is not null)
+                ResetQueue();
+            return;
+        }
+
+        string nextIdentity = BuildTorrentIdentity(status);
+        if (!string.Equals(torrentIdentity, nextIdentity, StringComparison.Ordinal))
+        {
+            torrentIdentity = nextIdentity;
+            queue.Clear();
+            queue.AddRange(videoFiles.Select(file => file.Index));
+            playingFileIndex = null;
+            autoStartSinglePending = videoFiles.Count == 1;
+        }
+
+        if (autoStartSinglePending && videoFiles.Count == 1 && status.SelectedFileIndex == videoFiles[0].Index)
+        {
+            playingFileIndex = videoFiles[0].Index;
+            autoStartSinglePending = false;
+        }
+    }
+
+    private void ResetQueue()
+    {
+        queue.Clear();
+        playingFileIndex = null;
+        videoIsPlaying = false;
+        torrentIdentity = null;
+        autoStartSinglePending = false;
+    }
+
+    private static string BuildTorrentIdentity(TorrentSessionStatus currentStatus) =>
+        $"{currentStatus.Name}\n{string.Join("\n", currentStatus.Files.Select(file => $"{file.Index}:{file.Path}:{file.Length}"))}";
+
+    private static string FormatBytes(long bytes)
+    {
+        string[] units = { "B", "KB", "MB", "GB", "TB" };
+        double size = Math.Max(0, bytes);
+        int unit = 0;
+        while (size >= 1024 && unit < units.Length - 1)
+        {
+            size /= 1024;
+            unit++;
+        }
+
+        return $"{size:0.#} {units[unit]}";
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopFallbackAsync();
+        if (playbackModule is not null)
+        {
+            try
+            {
+                await playbackModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+        }
+
+        if (magnetPasteModule is not null)
+        {
+            try
+            {
+                await magnetPasteModule.InvokeVoidAsync("stopWatchingMagnetInput");
+                await magnetPasteModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+        }
+        dotNetReference?.Dispose();
+
+        if (pollCancellation is null)
+            return;
+
+        await pollCancellation.CancelAsync();
+        if (pollTask is not null)
+        {
+            try
+            {
+                await pollTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        pollCancellation.Dispose();
+    }
+}
