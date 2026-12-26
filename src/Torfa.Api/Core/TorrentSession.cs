@@ -10,24 +10,21 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MonoTorrent;
 using MonoTorrent.Client;
+using Torfa;
 
-namespace Torfa.Core;
+namespace Torfa.Api.Core;
 
 public sealed class TorrentSession : IAsyncDisposable
 {
-    public const long MaximumTorrentFileBytes = 16 * 1024 * 1024;
-    public const string FriendlyStartError = "Could not start the torrent. Check the magnet link or torrent file and try again.";
-
-    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".3gp", ".avi", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".ogv", ".ts", ".webm", ".wmv"
-    };
+    public const long MaximumTorrentFileBytes = TorrentSessionStatus.MaximumTorrentFileBytes;
+    public const string FriendlyStartError = TorrentSessionStatus.FriendlyStartError;
 
     private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
     private readonly ClientEngine _engine;
     private readonly string _downloadTo;
     private readonly ILogger<TorrentSession> _logger;
     private ActiveTorrent? _active;
+    private BoundedStreamingPieceRequester? _createdStreamingRequester;
     private bool _disposed;
 
     public TorrentSession(
@@ -45,12 +42,15 @@ public sealed class TorrentSession : IAsyncDisposable
         Directory.CreateDirectory(_downloadTo);
         Directory.CreateDirectory(cacheTo);
 
+        int streamingWindowPieces = options.Value.StreamingWindow;
         _engine = new ClientEngine(
             new EngineSettingsBuilder
             {
                 CacheDirectory = cacheTo,
                 AllowPortForwarding = false
-            }.ToSettings()
+            }.ToSettings(),
+            Factories.Default.WithStreamingPieceRequesterCreator(
+                () => _createdStreamingRequester = new BoundedStreamingPieceRequester(streamingWindowPieces))
         );
     }
 
@@ -113,8 +113,9 @@ public sealed class TorrentSession : IAsyncDisposable
             await StopActiveCoreAsync();
 
             stage = "adding the torrent to the engine";
+            _createdStreamingRequester = null;
             manager = await addTorrent();
-            active = new ActiveTorrent(manager);
+            active = new ActiveTorrent(manager, _createdStreamingRequester);
             if (manager.HasMetadata)
             {
                 stage = "selecting the default file";
@@ -133,6 +134,7 @@ public sealed class TorrentSession : IAsyncDisposable
             _logger.LogError(exception, "Torrent startup failed while {Stage}.", stage);
             if (active is not null && ReferenceEquals(_active, active))
                 _active = null;
+            _createdStreamingRequester = null;
             var cleanupFailures = await CleanupTorrentAsync(manager, active?.Cancellation);
             LogCleanupFailures(cleanupFailures, "failed torrent start");
             throw;
@@ -222,6 +224,7 @@ public sealed class TorrentSession : IAsyncDisposable
 
         active.SelectedFileIndex = selectedIndex;
         active.Error = null;
+        active.StreamingRequester?.SeekToPosition(files[selectedIndex], 0);
     }
 
     public async Task<bool> SelectFileAsync(int index, CancellationToken ct = default)
@@ -242,9 +245,9 @@ public sealed class TorrentSession : IAsyncDisposable
         }
     }
 
-    public async Task<(Stream stream, string dest)?> OpenSelectedStreamAsync(CancellationToken ct = default)
+    public async Task<(Stream stream, string dest)?> OpenSelectedStreamAsync()
     {
-        await _gate.WaitAsync(ct);
+        await _gate.WaitAsync();
         try
         {
             if (_active is null || !_active.Manager.HasMetadata || _active.SelectedFileIndex is not int index)
@@ -257,7 +260,10 @@ public sealed class TorrentSession : IAsyncDisposable
             if (_active.Stream is null || _active.StreamFileIndex != index)
             {
                 await DisposeStreamAsync(_active);
-                _active.Stream = await _active.Manager.StreamProvider.CreateStreamAsync(file, ct);
+                _active.Stream = await _active.Manager.StreamProvider.CreateStreamAsync(
+                    file,
+                    prebuffer: false,
+                    _active.Cancellation.Token);
                 _active.StreamFileIndex = index;
             }
 
@@ -330,6 +336,8 @@ public sealed class TorrentSession : IAsyncDisposable
             return;
 
         _active = null;
+        if (ReferenceEquals(_createdStreamingRequester, active.StreamingRequester))
+            _createdStreamingRequester = null;
         try
         {
             await DisposeStreamAsync(active);
@@ -409,7 +417,7 @@ public sealed class TorrentSession : IAsyncDisposable
 
     public static bool IsRecognizedVideo(string path)
     {
-        return VideoExtensions.Contains(Path.GetExtension(path));
+        return TorrentFileTypes.IsRecognizedVideo(path);
     }
 
     private static TorrentFileInfo[] CreateFileList(ActiveTorrent active)
@@ -432,10 +440,11 @@ public sealed class TorrentSession : IAsyncDisposable
         try
         {
             Stream? stream = active.Stream;
-            active.Stream = null;
-            active.StreamFileIndex = null;
             if (stream is not null)
                 await stream.DisposeAsync();
+
+            active.Stream = null;
+            active.StreamFileIndex = null;
         }
         finally
         {
@@ -486,12 +495,14 @@ public sealed class TorrentSession : IAsyncDisposable
 
     private sealed class ActiveTorrent
     {
-        public ActiveTorrent(TorrentManager manager)
+        public ActiveTorrent(TorrentManager manager, BoundedStreamingPieceRequester? streamingRequester)
         {
             Manager = manager;
+            StreamingRequester = streamingRequester;
         }
 
         public TorrentManager Manager { get; }
+        public BoundedStreamingPieceRequester? StreamingRequester { get; }
         public CancellationTokenSource Cancellation { get; } = new();
         public SemaphoreSlim StreamIoGate { get; } = new(1, 1);
         public Stream? Stream { get; set; }
@@ -584,29 +595,3 @@ public sealed class TorrentSession : IAsyncDisposable
     private sealed record CleanupFailure(string Step, Exception Exception);
 }
 
-public sealed record TorrentFileInfo(int Index, string Path, long Length, bool Selected);
-
-public sealed record TorrentSessionStatus(
-    bool Active,
-    bool MetadataReady,
-    string? Name,
-    string State,
-    double Progress,
-    long DownloadSpeedBytesPerSecond,
-    int ConnectedPeers,
-    int? SelectedFileIndex,
-    string? Error,
-    IReadOnlyList<TorrentFileInfo> Files)
-{
-    public static TorrentSessionStatus Stopped { get; } = new(
-        Active: false,
-        MetadataReady: false,
-        Name: null,
-        State: "Stopped",
-        Progress: 0,
-        DownloadSpeedBytesPerSecond: 0,
-        ConnectedPeers: 0,
-        SelectedFileIndex: null,
-        Error: null,
-        Files: Array.Empty<TorrentFileInfo>());
-}

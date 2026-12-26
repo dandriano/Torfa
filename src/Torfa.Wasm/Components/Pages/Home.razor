@@ -1,21 +1,19 @@
 @page "/"
 @implements IAsyncDisposable
-@using MonoTorrent
-@inject TorrentSession Session
+@using Torfa.Wasm
+@using System.Net.Http
+@using System.Globalization
+@inject TorfaApiClient Api
 @inject IJSRuntime JS
 
 <PageTitle>Torfa · Torrent streamer</PageTitle>
 
-<main class="min-h-screen bg-background text-foreground">
-    <div class="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-8">
+<main class="app-shell min-h-screen bg-background text-foreground">
+    <div class="app-content mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-8">
         <header class="flex flex-wrap items-center gap-4">
             <div class="min-w-0 flex-1">
                 <h1 class="text-3xl font-semibold tracking-tight">Torfa</h1>
             </div>
-            @if (!status.Active)
-            {
-                <BbBadge Variant="BadgeVariant.Outline">Stopped</BbBadge>
-            }
         </header>
 
         <BbCard Class="space-y-6 p-6" aria-labelledby="source-heading">
@@ -27,6 +25,7 @@
                         <h2 id="source-heading" class="truncate text-xl font-semibold" title="@status.Name">@(string.IsNullOrWhiteSpace(status.Name) ? "Torrent active" : status.Name)</h2>
                     </div>
                     <div class="flex flex-wrap gap-2">
+                        <BbBadge Variant="BadgeVariant.Secondary">@(videoIsPlaying ? "Streaming" : status.State)</BbBadge>
                         <BbButton Variant="ButtonVariant.Outline" OnClick="ExpandSource" Disabled="@busy">Change source</BbButton>
                         <BbButton Variant="ButtonVariant.Outline" OnClick="StopAsync" Disabled="@busy">Stop</BbButton>
                     </div>
@@ -46,9 +45,14 @@
                     @if (status.Active)
                     {
                         <div class="flex gap-2">
+                            <BbBadge Variant="BadgeVariant.Secondary">@(videoIsPlaying ? "Streaming" : status.State)</BbBadge>
                             <BbButton Variant="ButtonVariant.Outline" OnClick="CollapseSource" Disabled="@busy">Hide</BbButton>
                             <BbButton Variant="ButtonVariant.Outline" OnClick="StopAsync" Disabled="@busy">Stop torrent</BbButton>
                         </div>
+                    }
+                    else
+                    {
+                        <BbBadge Variant="BadgeVariant.Outline">Stopped</BbBadge>
                     }
                 </div>
 
@@ -62,8 +66,15 @@
                     <DropzoneContent>
                         <div class="flex flex-col items-center gap-2 py-3 text-center">
                             <span class="text-2xl" aria-hidden="true">↑</span>
-                            <span class="font-medium">Choose or drop a .torrent file</span>
-                            <span class="text-sm text-muted-foreground">Up to 16 MB</span>
+                            @if (busy)
+                            {
+                                <span class="flex items-center gap-2 font-medium"><BbSpinner Size="SpinnerSize.Small" /> Starting torrent…</span>
+                            }
+                            else
+                            {
+                                <span class="font-medium">Choose or drop a .torrent file</span>
+                                <span class="text-sm text-muted-foreground">Up to 16 MB</span>
+                            }
                         </div>
                     </DropzoneContent>
                 </BbFileUpload>
@@ -81,13 +92,12 @@
 
         @if (status.Active)
         {
-            <BbCard Class="space-y-6 p-6" aria-labelledby="status-heading">
+            <BbCard Class="space-y-6 p-6" aria-labelledby="playback-heading">
                 <div class="flex flex-wrap items-start justify-between gap-4">
                     <div>
-                        <h2 id="status-heading" class="text-xl font-semibold">Torrent status</h2>
-                        <p class="text-sm text-muted-foreground">Download progress and peer activity</p>
+                        <h2 id="playback-heading" class="text-xl font-semibold">Playback</h2>
+                        <p class="text-sm text-muted-foreground">@(status.MetadataReady ? "Torrent activity and selected video" : "Waiting for torrent metadata")</p>
                     </div>
-                    <BbBadge Variant="BadgeVariant.Secondary">@(videoIsPlaying ? "Streaming" : status.State)</BbBadge>
                 </div>
                 <div class="flex items-center justify-between gap-4 text-sm">
                     <span class="font-medium">Progress</span>
@@ -95,6 +105,12 @@
                 </div>
                 <BbProgress Value="@Math.Clamp(status.Progress, 0, 100)" Max="100" Class="w-full" aria-label="Torrent progress" />
                 <BbItemGroup Class="grid gap-3 sm:grid-cols-3">
+                    <BbItem Class="rounded-lg border">
+                        <BbItemContent>
+                            <BbItemTitle>@SelectedVideoPath</BbItemTitle>
+                            <BbItemDescription>Selected video</BbItemDescription>
+                        </BbItemContent>
+                    </BbItem>
                     <BbItem Class="rounded-lg border">
                         <BbItemContent>
                             <BbItemTitle>@FormatBytes(status.DownloadSpeedBytesPerSecond)/s</BbItemTitle>
@@ -107,19 +123,46 @@
                             <BbItemDescription>Connected peers</BbItemDescription>
                         </BbItemContent>
                     </BbItem>
-                    <BbItem Class="rounded-lg border">
-                        <BbItemContent>
-                            <BbItemTitle>@(playingFileIndex is int index ? status.Files.FirstOrDefault(file => file.Index == index)?.Path ?? "Selected video" : "No video selected")</BbItemTitle>
-                            <BbItemDescription>Playback selection</BbItemDescription>
-                        </BbItemContent>
-                    </BbItem>
                 </BbItemGroup>
-            </BbCard>
 
-            <BbCard Class="space-y-6 p-6" aria-labelledby="playback-heading">
-                <div class="flex flex-wrap items-start justify-between gap-4">
-                    <h2 id="playback-heading" class="text-xl font-semibold">Playback</h2>
-                </div>
+                @if (status.MetadataReady)
+                {
+                    <section aria-labelledby="activity-heading" class="space-y-3">
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                                <h3 id="activity-heading" class="font-medium">Last 60 seconds</h3>
+                                <p class="text-sm text-muted-foreground">Peers and download speed</p>
+                            </div>
+                            <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                                <span class="chart-legend chart-legend-peers">Peers (left scale)</span>
+                                <span class="chart-legend chart-legend-speed">Download speed (right scale)</span>
+                            </div>
+                        </div>
+                        <svg class="status-chart" viewBox="0 0 700 220" role="img" aria-labelledby="activity-heading activity-description">
+                            <desc id="activity-description">Peer count is scaled on the left. Download speed is scaled independently on the right.</desc>
+                            <line x1="70" y1="26" x2="70" y2="178" class="chart-axis" />
+                            <line x1="570" y1="26" x2="570" y2="178" class="chart-axis" />
+                            <line x1="70" y1="178" x2="570" y2="178" class="chart-axis" />
+                            <line x1="70" y1="26" x2="570" y2="26" class="chart-gridline" />
+                            <text x="62" y="31" text-anchor="end" class="chart-label">@ChartMaxPeers</text>
+                            <text x="62" y="182" text-anchor="end" class="chart-label">0 peers</text>
+                            <text x="578" y="31" class="chart-label">@FormatBytes(ChartMaxSpeed)/s</text>
+                            <text x="578" y="182" class="chart-label">0 B/s</text>
+                            <text x="70" y="202" class="chart-label">60 seconds ago</text>
+                            <text x="570" y="202" text-anchor="end" class="chart-label">Now</text>
+                            @if (statusHistory.Count > 0)
+                            {
+                                <path d="@PeerChartPath" class="chart-line chart-line-peers" />
+                                <path d="@SpeedChartPath" class="chart-line chart-line-speed" />
+                                @if (statusHistory.Count == 1)
+                                {
+                                    <circle cx="570" cy="@ChartPointY(statusHistory[0].Peers, ChartMaxPeers)" r="3" class="chart-point chart-point-peers" />
+                                    <circle cx="570" cy="@ChartPointY(statusHistory[0].DownloadSpeed, ChartMaxSpeed)" r="3" class="chart-point chart-point-speed" />
+                                }
+                            }
+                        </svg>
+                    </section>
+                }
 
                 @if (!status.MetadataReady)
                 {
@@ -185,6 +228,12 @@
             }
         }
     </div>
+    <footer class="app-footer border-t px-4 py-4 text-xs text-muted-foreground">
+        <div class="mx-auto flex w-full max-w-4xl flex-wrap justify-between gap-x-6 gap-y-2">
+            <span>API process working set: @(apiWorkingSetBytes is long apiBytes ? $"{FormatMemory(apiBytes)} MiB" : "Unavailable")</span>
+            <span>Browser WebAssembly managed heap: @FormatMemory(browserHeapBytes) MiB</span>
+        </div>
+    </footer>
 </main>
 
 @code {
@@ -196,6 +245,7 @@
     private int torrentInputKey;
     private int playbackElementKey;
     private readonly List<int> queue = new();
+    private readonly List<StatusSample> statusHistory = new();
     private int? playingFileIndex;
     private bool videoIsPlaying;
     private bool fallbackPlaybackActive;
@@ -205,19 +255,28 @@
     private bool autoStartSinglePending;
     private CancellationTokenSource? pollCancellation;
     private Task? pollTask;
+    private CancellationTokenSource? memoryPollCancellation;
+    private Task? memoryPollTask;
+    private long? apiWorkingSetBytes;
+    private long browserHeapBytes;
+    private string? statusHistoryIdentity;
     private IJSObjectReference? magnetPasteModule;
     private IJSObjectReference? playbackModule;
     private DotNetObjectReference<Home>? dotNetReference;
 
     private IReadOnlyList<TorrentFileInfo> videoFiles => status.Files
-        .Where(file => TorrentSession.IsRecognizedVideo(file.Path))
+        .Where(file => TorrentFileTypes.IsRecognizedVideo(file.Path))
         .ToArray();
 
     protected override async Task OnInitializedAsync()
     {
         await RefreshStatusAsync(CancellationToken.None);
+        SyncStatusHistory();
         pollCancellation = new CancellationTokenSource();
         pollTask = PollStatusAsync(pollCancellation.Token);
+        memoryPollCancellation = new CancellationTokenSource();
+        await RefreshMemoryAsync(memoryPollCancellation.Token);
+        memoryPollTask = PollMemoryAsync(memoryPollCancellation.Token);
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -233,12 +292,12 @@
 
     private async Task PollStatusAsync(CancellationToken ct)
     {
-        using PeriodicTimer timer = new(TimeSpan.FromSeconds(1));
+        using PeriodicTimer timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         try
         {
             while (await timer.WaitForNextTickAsync(ct))
             {
-                TorrentSessionStatus nextStatus = await Session.GetStatusAsync(ct);
+                TorrentSessionStatus nextStatus = await Api.GetStatusAsync(ct);
                 await InvokeAsync(async () =>
                 {
                     bool sourceChanged = status.Active && nextStatus.Active && nextStatus.MetadataReady
@@ -248,6 +307,7 @@
                         await StopFallbackAsync();
                     status = nextStatus;
                     SyncQueueWithStatus();
+                    SyncStatusHistory();
                     StateHasChanged();
                 });
             }
@@ -268,8 +328,9 @@
         await RunBusyAsync(async () =>
         {
             await StopFallbackAsync();
-            await Session.StartMagnetAsync(magnet.Trim());
+            await Api.StartMagnetAsync(magnet.Trim());
             ResetQueue();
+            ResetStatusHistory();
             magnet = string.Empty;
         });
 
@@ -290,7 +351,7 @@
             return;
 
         string candidate = pastedText.Trim();
-        if (!MagnetLink.TryParse(candidate, out _))
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out Uri? parsed) || !string.Equals(parsed.Scheme, "magnet", StringComparison.OrdinalIgnoreCase))
         {
             magnet = pastedText;
             errorMessage = "The magnet link is invalid.";
@@ -309,7 +370,12 @@
             IBrowserFile? file = torrentUpload?.Files?.FirstOrDefault()?.File;
             if (file is null)
                 return;
-            if (file.Size == 0 || file.Size > TorrentSession.MaximumTorrentFileBytes)
+            if (!string.Equals(Path.GetExtension(file.Name), ".torrent", StringComparison.OrdinalIgnoreCase))
+            {
+                errorMessage = "Choose a file with the .torrent extension.";
+                return;
+            }
+            if (file.Size == 0 || file.Size > TorrentSessionStatus.MaximumTorrentFileBytes)
             {
                 errorMessage = "The .torrent file must be between 1 byte and 16 MB.";
                 return;
@@ -318,9 +384,10 @@
             await RunBusyAsync(async () =>
             {
                 await StopFallbackAsync();
-                await using Stream stream = file.OpenReadStream(TorrentSession.MaximumTorrentFileBytes);
-                await Session.StartTorrentAsync(stream);
+                await using Stream stream = file.OpenReadStream(TorrentSessionStatus.MaximumTorrentFileBytes);
+                await Api.StartTorrentAsync(file.Name, stream);
                 ResetQueue();
+                ResetStatusHistory();
             });
 
             if (status.Active && errorMessage is null)
@@ -338,8 +405,7 @@
         await RunBusyAsync(async () =>
         {
             await StopFallbackAsync();
-            if (!await Session.SelectFileAsync(index))
-                throw new InvalidOperationException("That video could not be selected.");
+            await Api.SelectFileAsync(index);
 
             playbackElementKey++;
             videoIsPlaying = false;
@@ -454,8 +520,9 @@
     private async Task StopAsync()
     {
         await StopFallbackAsync();
-        await RunBusyAsync(() => Session.StopAsync());
+        await RunBusyAsync(() => Api.StopAsync());
         ResetQueue();
+        ResetStatusHistory();
     }
 
     private void ExpandSource() => sourceExpanded = true;
@@ -466,6 +533,7 @@
     {
         busy = true;
         errorMessage = null;
+        await InvokeAsync(StateHasChanged);
         try
         {
             await action();
@@ -473,20 +541,19 @@
         }
         catch (Exception exception)
         {
-            errorMessage = exception is TorrentException
-                ? TorrentSession.FriendlyStartError
-                : exception.Message;
+            errorMessage = exception.Message;
             await RefreshStatusAsync(CancellationToken.None);
         }
         finally
         {
             busy = false;
+            await InvokeAsync(StateHasChanged);
         }
     }
 
     private async Task RefreshStatusAsync(CancellationToken ct)
     {
-        status = await Session.GetStatusAsync(ct);
+        status = await Api.GetStatusAsync(ct);
         SyncQueueWithStatus();
     }
 
@@ -531,6 +598,118 @@
         autoStartSinglePending = false;
     }
 
+    private void SyncStatusHistory()
+    {
+        if (!status.Active)
+        {
+            ResetStatusHistory();
+            return;
+        }
+
+        if (!status.MetadataReady)
+        {
+            if (statusHistoryIdentity is not null)
+                ResetStatusHistory();
+            return;
+        }
+
+        string nextIdentity = BuildTorrentIdentity(status);
+        if (!string.Equals(statusHistoryIdentity, nextIdentity, StringComparison.Ordinal))
+        {
+            statusHistory.Clear();
+            statusHistoryIdentity = nextIdentity;
+        }
+
+        DateTimeOffset sampledAt = DateTimeOffset.UtcNow;
+        statusHistory.RemoveAll(sample => sample.SampledAt < sampledAt.AddSeconds(-60));
+        statusHistory.Add(new StatusSample(sampledAt, Math.Max(0, status.ConnectedPeers), Math.Max(0, status.DownloadSpeedBytesPerSecond)));
+        if (statusHistory.Count > 60)
+            statusHistory.RemoveAt(0);
+    }
+
+    private void ResetStatusHistory()
+    {
+        statusHistory.Clear();
+        statusHistoryIdentity = null;
+    }
+
+    private int ChartMaxPeers => Math.Max(1, statusHistory.Count == 0 ? 0 : statusHistory.Max(sample => sample.Peers));
+
+    private long ChartMaxSpeed => Math.Max(1, statusHistory.Count == 0 ? 0 : statusHistory.Max(sample => sample.DownloadSpeed));
+
+    private string SelectedVideoPath =>
+        status.SelectedFileIndex is int selectedIndex
+            ? status.Files.FirstOrDefault(file => file.Index == selectedIndex)?.Path ?? "Selected video"
+            : playingFileIndex is not null ? "Selected video" : "No video selected";
+
+    private string PeerChartPath => BuildChartPath(sample => sample.Peers, ChartMaxPeers);
+
+    private string SpeedChartPath => BuildChartPath(sample => sample.DownloadSpeed, ChartMaxSpeed);
+
+    private static string ChartPointY(long value, long maximum) =>
+        (26 + 152 * (1 - (double)value / maximum)).ToString("0.##", CultureInfo.InvariantCulture);
+
+    private string BuildChartPath(Func<StatusSample, long> selector, long maximum)
+    {
+        const double left = 70;
+        const double top = 26;
+        const double width = 500;
+        const double height = 152;
+        DateTimeOffset windowStart = statusHistory[^1].SampledAt.AddSeconds(-60);
+        return string.Join(" ", statusHistory.Select((sample, index) =>
+        {
+            double elapsedSeconds = Math.Clamp((sample.SampledAt - windowStart).TotalSeconds, 0, 60);
+            double x = left + width * elapsedSeconds / 60;
+            double y = top + height * (1 - (double)selector(sample) / maximum);
+            return FormattableString.Invariant($"{(index == 0 ? "M" : "L")} {x:0.##} {y:0.##}");
+        }));
+    }
+
+    private async Task PollMemoryAsync(CancellationToken ct)
+    {
+        using PeriodicTimer timer = new(TimeSpan.FromSeconds(5));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+                await InvokeAsync(async () =>
+                {
+                    await RefreshMemoryAsync(ct);
+                    StateHasChanged();
+                });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task RefreshMemoryAsync(CancellationToken ct)
+    {
+        browserHeapBytes = GC.GetTotalMemory(forceFullCollection: false);
+        try
+        {
+            apiWorkingSetBytes = (await Api.GetMemoryUsageAsync(ct)).WorkingSetBytes;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (HttpRequestException)
+        {
+            apiWorkingSetBytes = null;
+        }
+        catch (TaskCanceledException)
+        {
+            apiWorkingSetBytes = null;
+        }
+        catch (Exception)
+        {
+            apiWorkingSetBytes = null;
+        }
+    }
+
     private static string BuildTorrentIdentity(TorrentSessionStatus currentStatus) =>
         $"{currentStatus.Name}\n{string.Join("\n", currentStatus.Files.Select(file => $"{file.Index}:{file.Path}:{file.Length}"))}";
 
@@ -547,6 +726,10 @@
 
         return $"{size:0.#} {units[unit]}";
     }
+
+    private static string FormatMemory(long bytes) => (Math.Max(0, bytes) / (1024d * 1024d)).ToString("0.0");
+
+    private readonly record struct StatusSample(DateTimeOffset SampledAt, int Peers, long DownloadSpeed);
 
     public async ValueTask DisposeAsync()
     {
@@ -575,21 +758,38 @@
         }
         dotNetReference?.Dispose();
 
-        if (pollCancellation is null)
-            return;
-
-        await pollCancellation.CancelAsync();
-        if (pollTask is not null)
+        if (pollCancellation is not null)
         {
-            try
+            await pollCancellation.CancelAsync();
+            if (pollTask is not null)
             {
-                await pollTask;
+                try
+                {
+                    await pollTask;
+                }
+                catch (OperationCanceledException)
+                {
+                }
             }
-            catch (OperationCanceledException)
-            {
-            }
+
+            pollCancellation.Dispose();
         }
 
-        pollCancellation.Dispose();
+        if (memoryPollCancellation is not null)
+        {
+            await memoryPollCancellation.CancelAsync();
+            if (memoryPollTask is not null)
+            {
+                try
+                {
+                    await memoryPollTask;
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+
+            memoryPollCancellation.Dispose();
+        }
     }
 }

@@ -3,20 +3,32 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Torfa", "Torfa.csproj", "{739395E9-FF93-492F-B3DB-C999AC0E31EE}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Torfa.Api", "src\Torfa.Api\Torfa.Api.csproj", "{72DF16BB-58A2-4902-8120-A530A9685D0C}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Torfa.Wasm", "src\Torfa.Wasm\Torfa.Wasm.csproj", "{AFF2DD81-03C9-4340-A08E-162A4A9AB1C8}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Torfa", "src\Torfa\Torfa.csproj", "{3B42AA18-B7B8-4A81-8126-9B67BAD8674F}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
 		Release|Any CPU = Release|Any CPU
 	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{72DF16BB-58A2-4902-8120-A530A9685D0C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{72DF16BB-58A2-4902-8120-A530A9685D0C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{72DF16BB-58A2-4902-8120-A530A9685D0C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{72DF16BB-58A2-4902-8120-A530A9685D0C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{AFF2DD81-03C9-4340-A08E-162A4A9AB1C8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{AFF2DD81-03C9-4340-A08E-162A4A9AB1C8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{AFF2DD81-03C9-4340-A08E-162A4A9AB1C8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{AFF2DD81-03C9-4340-A08E-162A4A9AB1C8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3B42AA18-B7B8-4A81-8126-9B67BAD8674F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3B42AA18-B7B8-4A81-8126-9B67BAD8674F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3B42AA18-B7B8-4A81-8126-9B67BAD8674F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3B42AA18-B7B8-4A81-8126-9B67BAD8674F}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
-	EndGlobalSection
-	GlobalSection(ProjectConfigurationPlatforms) = postSolution
-		{739395E9-FF93-492F-B3DB-C999AC0E31EE}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{739395E9-FF93-492F-B3DB-C999AC0E31EE}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{739395E9-FF93-492F-B3DB-C999AC0E31EE}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{739395E9-FF93-492F-B3DB-C999AC0E31EE}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal
