@@ -1,7 +1,7 @@
 @page "/"
 @implements IAsyncDisposable
-@using MonoTorrent
-@inject TorrentSession Session
+@using Torfa.Wasm
+@inject TorfaApiClient Api
 @inject IJSRuntime JS
 
 <PageTitle>Torfa · Torrent streamer</PageTitle>
@@ -210,7 +210,7 @@
     private DotNetObjectReference<Home>? dotNetReference;
 
     private IReadOnlyList<TorrentFileInfo> videoFiles => status.Files
-        .Where(file => TorrentSession.IsRecognizedVideo(file.Path))
+        .Where(file => TorrentFileTypes.IsRecognizedVideo(file.Path))
         .ToArray();
 
     protected override async Task OnInitializedAsync()
@@ -238,7 +238,7 @@
         {
             while (await timer.WaitForNextTickAsync(ct))
             {
-                TorrentSessionStatus nextStatus = await Session.GetStatusAsync(ct);
+                TorrentSessionStatus nextStatus = await Api.GetStatusAsync(ct);
                 await InvokeAsync(async () =>
                 {
                     bool sourceChanged = status.Active && nextStatus.Active && nextStatus.MetadataReady
@@ -268,7 +268,7 @@
         await RunBusyAsync(async () =>
         {
             await StopFallbackAsync();
-            await Session.StartMagnetAsync(magnet.Trim());
+            await Api.StartMagnetAsync(magnet.Trim());
             ResetQueue();
             magnet = string.Empty;
         });
@@ -290,7 +290,7 @@
             return;
 
         string candidate = pastedText.Trim();
-        if (!MagnetLink.TryParse(candidate, out _))
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out Uri? parsed) || !string.Equals(parsed.Scheme, "magnet", StringComparison.OrdinalIgnoreCase))
         {
             magnet = pastedText;
             errorMessage = "The magnet link is invalid.";
@@ -309,7 +309,7 @@
             IBrowserFile? file = torrentUpload?.Files?.FirstOrDefault()?.File;
             if (file is null)
                 return;
-            if (file.Size == 0 || file.Size > TorrentSession.MaximumTorrentFileBytes)
+            if (file.Size == 0 || file.Size > TorrentSessionStatus.MaximumTorrentFileBytes)
             {
                 errorMessage = "The .torrent file must be between 1 byte and 16 MB.";
                 return;
@@ -318,8 +318,8 @@
             await RunBusyAsync(async () =>
             {
                 await StopFallbackAsync();
-                await using Stream stream = file.OpenReadStream(TorrentSession.MaximumTorrentFileBytes);
-                await Session.StartTorrentAsync(stream);
+                await using Stream stream = file.OpenReadStream(TorrentSessionStatus.MaximumTorrentFileBytes);
+                await Api.StartTorrentAsync(file.Name, stream);
                 ResetQueue();
             });
 
@@ -338,8 +338,7 @@
         await RunBusyAsync(async () =>
         {
             await StopFallbackAsync();
-            if (!await Session.SelectFileAsync(index))
-                throw new InvalidOperationException("That video could not be selected.");
+            await Api.SelectFileAsync(index);
 
             playbackElementKey++;
             videoIsPlaying = false;
@@ -454,7 +453,7 @@
     private async Task StopAsync()
     {
         await StopFallbackAsync();
-        await RunBusyAsync(() => Session.StopAsync());
+        await RunBusyAsync(() => Api.StopAsync());
         ResetQueue();
     }
 
@@ -473,9 +472,7 @@
         }
         catch (Exception exception)
         {
-            errorMessage = exception is TorrentException
-                ? TorrentSession.FriendlyStartError
-                : exception.Message;
+            errorMessage = exception.Message;
             await RefreshStatusAsync(CancellationToken.None);
         }
         finally
@@ -486,7 +483,7 @@
 
     private async Task RefreshStatusAsync(CancellationToken ct)
     {
-        status = await Session.GetStatusAsync(ct);
+        status = await Api.GetStatusAsync(ct);
         SyncQueueWithStatus();
     }
 

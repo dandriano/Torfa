@@ -1,4 +1,4 @@
-namespace Torfa.Core;
+namespace Torfa.Api.Core;
 
 public sealed class TorrentSessionOptions
 {

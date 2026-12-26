@@ -10,18 +10,14 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MonoTorrent;
 using MonoTorrent.Client;
+using Torfa;
 
-namespace Torfa.Core;
+namespace Torfa.Api.Core;
 
 public sealed class TorrentSession : IAsyncDisposable
 {
-    public const long MaximumTorrentFileBytes = 16 * 1024 * 1024;
-    public const string FriendlyStartError = "Could not start the torrent. Check the magnet link or torrent file and try again.";
-
-    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".3gp", ".avi", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".ogv", ".ts", ".webm", ".wmv"
-    };
+    public const long MaximumTorrentFileBytes = TorrentSessionStatus.MaximumTorrentFileBytes;
+    public const string FriendlyStartError = TorrentSessionStatus.FriendlyStartError;
 
     private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
     private readonly ClientEngine _engine;
@@ -409,7 +405,7 @@ public sealed class TorrentSession : IAsyncDisposable
 
     public static bool IsRecognizedVideo(string path)
     {
-        return VideoExtensions.Contains(Path.GetExtension(path));
+        return TorrentFileTypes.IsRecognizedVideo(path);
     }
 
     private static TorrentFileInfo[] CreateFileList(ActiveTorrent active)
@@ -584,29 +580,3 @@ public sealed class TorrentSession : IAsyncDisposable
     private sealed record CleanupFailure(string Step, Exception Exception);
 }
 
-public sealed record TorrentFileInfo(int Index, string Path, long Length, bool Selected);
-
-public sealed record TorrentSessionStatus(
-    bool Active,
-    bool MetadataReady,
-    string? Name,
-    string State,
-    double Progress,
-    long DownloadSpeedBytesPerSecond,
-    int ConnectedPeers,
-    int? SelectedFileIndex,
-    string? Error,
-    IReadOnlyList<TorrentFileInfo> Files)
-{
-    public static TorrentSessionStatus Stopped { get; } = new(
-        Active: false,
-        MetadataReady: false,
-        Name: null,
-        State: "Stopped",
-        Progress: 0,
-        DownloadSpeedBytesPerSecond: 0,
-        ConnectedPeers: 0,
-        SelectedFileIndex: null,
-        Error: null,
-        Files: Array.Empty<TorrentFileInfo>());
-}
